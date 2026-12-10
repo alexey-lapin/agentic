@@ -65,7 +65,11 @@ rex_die() { [ "$3" -eq 6 ] && die "permission denied reaching Rex: ${1%; nothing
 fg_field() { printf '%s' "$1" | jq -r ".foreground.$2 // empty"; }
 
 kind_of() {
-  printf '%s' "$1" | jq -r '.foreground | (.argv0 // .name // "") | sub("^-"; "") | split("/") | last | if . == "" then "none" else . end'
+  printf '%s' "$1" | jq -r '
+    .foreground | (.argv0 // .name // "") | sub("^-"; "") | split("/") | last
+    | if . == "" then "none"
+      elif . == "opencode.exe" then "opencode"
+      else . end'
 }
 
 is_agent() { case $agents in *" $1 "*) return 0 ;; esac; return 1; }
