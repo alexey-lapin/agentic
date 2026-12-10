@@ -167,7 +167,7 @@ A restricted sandbox can deny access to the Rex socket (`unix://.../Library/Appl
 
 An agent that runs tools through a long-lived shared background process can hand those tools the env that process started with. `REX_BLOCK` and `REX_SESSION` then describe another terminal. `rex-chat whoami` catches this: the named block's foreground process is not among your ancestors, so `own_ancestor_check` is `no`. Messaging still works, because every send names its target block explicitly. What breaks is self-identification and same-tab peer discovery.
 
-The fix is on the user's side: run the agent so its tools execute in the pane's own process tree, or confirm the pane and tab by hand. The known case is Codex's app-server daemon, fixed by starting Codex with `codex --no-daemon` inside Rex panes.
+Run the agent inside its Rex pane with a private server. For OpenCode, start it with `opencode --standalone`; the default shared service runs tool calls outside the pane's process tree. For Codex, start it with `codex --no-daemon`. Then rerun `rex-chat whoami <kind>` and check for `own_ancestor_check: yes` before sending `HELLO`.
 
 ## Collaboration
 
