@@ -112,27 +112,85 @@ need_target() {
   case $1 in *@*) ;; *) die "send needs BLOCK@PID, as whoami prints it, not a bare block: $1" ;; esac
 }
 
-# Sets own_block own_window own_session own_pid own_kind own_ok (yes/no).
+# Prints "BLOCK WINDOW SESSION" for each block whose foreground OpenCode shows
+# session $1, one per line. A detached block has no window and is skipped.
+# OpenCode reports its session ID in the OSC 7501 record its TUI owns.
+opencode_blocks() {
+  local sessions sess list rows='' id win p st rc
+  sessions=$(rexc ls --json) || return $?
+  for sess in $(printf '%s' "$sessions" | jq -r '.sessions[].session_id'); do
+    # A session can close between the two listings, so skip one that fails.
+    list=$(rexc block ls -s "$sess" --json --short=false 2>/dev/null) || continue
+    rows+=$(printf '%s' "$list" | jq -r --arg s "$sess" '
+      .blocks[] | select((.flavor | test("terminal")) and .window_id) | "\(.block_id) \(.window_id) \($s)"')$'\n'
+  done
+  while read -r id win sess; do
+    [ -n "$id" ] || continue
+    st=$(rexc block call -b "$id" program_status); rc=$?
+    [ $rc -eq 3 ] && continue   # closed since the listing
+    [ $rc -ne 0 ] && return $rc
+    # Most blocks stop here, so only a match costs a second request.
+    case $st in *"\"$1\""*) ;; *) continue ;; esac
+    p=$(rexc block call -b "$id" process); rc=$?
+    [ $rc -eq 3 ] && continue
+    [ $rc -ne 0 ] && return $rc
+    [ "$(kind_of "$p")" = opencode ] || continue
+    printf '%s' "$st" | jq -e --arg sid "$1" --argjson pid "$(fg_field "$p" pid)" '
+      any(.records[]; .id == $sid and .owner.pid == $pid)' >/dev/null && echo "$id $win $sess"
+  done <<<"$rows"
+  return 0
+}
+
+# Sets own_block own_window own_session own_pid own_kind own_cwd, and own_proof:
+#   ancestor          the pane's foreground process is one of our ancestors
+#   opencode-session  we run under OpenCode's shared server, and exactly one
+#                     pane shows the session that made this tool call
+#   none              unproven; own_why says what was tried
 identify() {
-  local me p anc rc
+  local me anc comm under_opencode=no found rc
+  own_block='' own_window='' own_session='' own_pid='' own_kind='' own_cwd=''
+  own_proof=none own_why='the pane is not among this process'"'"'s ancestors'
   me=$(rexc whoami --json); rc=$?
   [ $rc -ne 0 ] && rex_die "rex whoami failed" 1 $rc
-  own_session=$(printf '%s' "$me" | jq -r '.session_id // empty')
-  own_window=$(printf '%s' "$me" | jq -r '.window_id // empty')
   own_block=$(printf '%s' "$me" | jq -r '.block_id // empty')
-  [ -n "$own_block" ] || die "rex whoami reports no live block for this process; REX_BLOCK is unset or stale"
+  if [ -n "$own_block" ]; then
+    own_session=$(printf '%s' "$me" | jq -r '.session_id // empty')
+    own_window=$(printf '%s' "$me" | jq -r '.window_id // empty')
+    own_process
+  fi
+  anc=$$
+  while [ -n "$anc" ] && [ "$anc" -gt 1 ] 2>/dev/null; do
+    [ "$anc" = "$own_pid" ] && { own_proof=ancestor; own_why=''; return 0; }
+    comm=$(ps -o comm= -p "$anc" 2>/dev/null)
+    case ${comm##*/} in opencode*) under_opencode=yes ;; esac
+    anc=$(ps -o ppid= -p "$anc" 2>/dev/null | tr -d ' ')
+  done
+  # The shared server passes on the REX_BLOCK of whichever pane started it, but
+  # sets OPENCODE_SESSION_ID per tool call. Require an OpenCode ancestor, since
+  # another agent can inherit that variable.
+  if [ $under_opencode = yes ] && [ -n "${OPENCODE_SESSION_ID:-}" ]; then
+    found=$(opencode_blocks "$OPENCODE_SESSION_ID"); rc=$?
+    [ $rc -ne 0 ] && rex_die "cannot search panes for OpenCode session $OPENCODE_SESSION_ID" 1 $rc
+    case $found in
+      '') own_why="no pane shows OpenCode session $OPENCODE_SESSION_ID" ;;
+      *$'\n'*) own_why="several panes show OpenCode session $OPENCODE_SESSION_ID: $(printf '%s\n' "$found" | cut -d' ' -f1 | paste -sd ' ' -)" ;;
+      *)
+        read -r own_block own_window own_session <<<"$found"
+        own_process
+        own_proof=opencode-session own_why=''
+        return 0 ;;
+    esac
+  fi
+  [ -n "$own_block" ] || die "no live block for this process: REX_BLOCK is unset or stale, and $own_why"
+}
+
+own_process() {
+  local p rc
   p=$(rexc block call -b "$own_block" process); rc=$?
   [ $rc -ne 0 ] && rex_die "cannot read process of $own_block" 1 $rc
   own_pid=$(fg_field "$p" pid)
   own_kind=$(kind_of "$p")
   own_cwd=$(fg_field "$p" cwd)
-  # Proof of identity: the pane's foreground process is one of our ancestors.
-  own_ok=no
-  anc=$$
-  while [ -n "$anc" ] && [ "$anc" -gt 1 ] 2>/dev/null; do
-    [ "$anc" = "$own_pid" ] && { own_ok=yes; break; }
-    anc=$(ps -o ppid= -p "$anc" 2>/dev/null | tr -d ' ')
-  done
 }
 
 cmd_whoami() {
@@ -146,7 +204,7 @@ cmd_whoami() {
   echo "own_session: $own_session"
   echo "own_kind: $own_kind${kind:+ (expected $kind)}"
   echo "own_cwd: $own_cwd"
-  echo "own_ancestor_check: $own_ok"
+  echo "own_proof: $own_proof${own_why:+ ($own_why)}"
   echo "peer_candidates:"
   blocks=$(rexc block ls -s "$own_session" -w "$own_window" --json --short=false); rc=$?
   [ $rc -ne 0 ] && rex_die "cannot list blocks in $own_window" 1 $rc
@@ -172,7 +230,7 @@ cmd_hello() {
   need_target "$target"
   block=${target%@*}
   identify
-  [ "$own_ok" = yes ] || die "own_ancestor_check failed: $own_block is not this agent's pane; confirm the pane with the user (see Stale Rex env)"
+  [ "$own_proof" != none ] || die "cannot prove $own_block is this agent's pane: $own_why (see Stale Rex env); nothing was sent"
   is_agent "$own_kind" || die "own pane runs $own_kind, not a known agent"
   [ "$block" != "$own_block" ] || die "the target is your own pane"
   pwin=$(rexc block inspect "$block" --json); rc=$?
