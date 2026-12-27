@@ -1,0 +1,19 @@
+{
+  "name": "opencode-rex",
+  "version": "0.1.0",
+  "description": "Opens a Rex tab for every OpenCode subagent and background shell command",
+  "type": "module",
+  "private": true,
+  "exports": {
+    "./tui": "./tui.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "2.6.6",
+    "@types/bun": "latest",
+    "typescript": "^5.9.0"
+  }
+}
