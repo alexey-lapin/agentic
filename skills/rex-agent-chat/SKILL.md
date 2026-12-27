@@ -45,7 +45,7 @@ rex-chat whoami <kind>
 If a check fails, tell the user which one and stop.
 
 - **Rex reachable.** The command prints `own_block`. If it fails with a permission error, see [Sandboxed agents](#sandboxed-agents). If it says no live block, `REX_BLOCK` is unset or stale; ask the user for your pane.
-- **Own identity.** `own_ancestor_check: yes` means the pane's foreground process is one of your own ancestors, which proves `own_block`, `own_window`, and `own_session` are yours. `own_kind` should match your kind. With `no`, your tools run outside your pane's process tree (see [Stale Rex env](#stale-rex-env)); ask the user to confirm your pane and tab, and do not trust the peer list until they do.
+- **Own identity.** `own_proof` says how the helper proved that `own_block`, `own_window`, and `own_session` are yours. `ancestor`: the pane's foreground process is one of your own ancestors. `opencode-session` or `codex-session`: you run under that agent's shared server, and exactly one pane shows your session. `none`: unproven, with the reason in parentheses; see [Stale Rex env](#stale-rex-env), ask the user to confirm your pane and tab, and do not trust the peer list until they do. `own_kind` should match your kind.
 - **Peer.** `peer_candidates` lists the other blocks in your tab that run a known agent. It must list exactly one row; its `kind` is the peer's kind. If there are none or several, ask the user which pane to use. Don't guess.
 
 Pick the peer, send `HELLO`, and label panes only from a confirmed identity. Address every message to the peer's target from `peer_candidates`, such as `block:01a20bbc-4a9d-7e6f-9526-c162dabaee0a@95056`; `own_target` is yours. `rex-chat hello` repeats these checks and refuses a failed one.
@@ -135,7 +135,7 @@ Run it as its own shell call:
 rex-chat hello <peer>
 ```
 
-It refuses unless your ancestor check passes, your pane runs a known agent, and the target is another pane in your window running the expected process. It saves the message to a file, refusing to go on if that fails, prints `chat=<id> leader=<name> follower=<name> target=<peer> hello=<file>`, and sends it through `send`, so the exit codes above apply. Note the chat ID before handling the result. After exit 5, read the peer's pane once and never generate a new ID for a `HELLO` that may have arrived:
+It refuses unless your pane is proven (`own_proof` is not `none`), your pane runs a known agent, and the target is another pane in your window running the expected process. It saves the message to a file, refusing to go on if that fails, prints `chat=<id> leader=<name> follower=<name> target=<peer> hello=<file>`, and sends it through `send`, so the exit codes above apply. Note the chat ID before handling the result. After exit 5, read the peer's pane once and never generate a new ID for a `HELLO` that may have arrived:
 
 - The `HELLO` sits unsent in the peer's input box: follow [Stuck input](#stuck-input), which presses Enter and pastes nothing.
 - The input box is empty and the peer shows no sign of the `HELLO`: resend the saved file with `rex-chat send <peer> < <file>`.
@@ -165,9 +165,31 @@ A restricted sandbox can deny access to the Rex socket (`unix://.../Library/Appl
 
 ## Stale Rex env
 
-An agent that runs tools through a long-lived shared background process can hand those tools the env that process started with. `REX_BLOCK` and `REX_SESSION` then describe another terminal. `rex-chat whoami` catches this: the named block's foreground process is not among your ancestors, so `own_ancestor_check` is `no`. Messaging still works, because every send names its target block explicitly. What breaks is self-identification and same-tab peer discovery.
+An agent that runs tools through a long-lived shared background process can hand those tools the env that process started with. `REX_BLOCK` and `REX_SESSION` then describe another terminal, and the pane's process is not among your ancestors. Messaging still works, because every send names its target block explicitly. What breaks is self-identification and same-tab peer discovery.
 
-Run the agent inside its Rex pane with a private server. For OpenCode, start it with `opencode --standalone`; the default shared service runs tool calls outside the pane's process tree. For Codex, start it with `codex --no-daemon`. Then rerun `rex-chat whoami <kind>` and check for `own_ancestor_check: yes` before sending `HELLO`.
+The shared servers of OpenCode and Codex are supported. They give each tool call its session ID, and `rex-chat whoami` finds the one pane whose TUI shows that session, ignoring a stale or missing `REX_BLOCK`. How the pane shows it differs:
+
+- **OpenCode** reports the ID to Rex by itself while its session is working.
+- **Codex** shows it only when its terminal title ends with the thread ID. The user adds this to `~/.codex/config.toml` and restarts Codex; do not edit their config unasked:
+
+  ```toml
+  [tui]
+  terminal_title = ["run-state", "thread-title", "thread-id"]
+  ```
+
+  `thread-id` must come last; the helper ignores the other fields, since a thread's name can quote another thread's ID.
+
+`own_proof: none` gives the reason:
+
+- **Several panes show the session.** The user closes the extra ones.
+- **No pane shows the session.** You are a subagent (run `whoami` and `hello` from the main session), the TUI has moved to another session, or the pane does not show its ID: Codex without the title setting, or an older version of either.
+- **`ps` is not available.** The sandbox blocked it. Rerun through your approval mechanism.
+
+If the pane still can't be proven, the user can restart the agent with a private server inside its pane: `opencode --standalone` or `codex --no-daemon`.
+
+The proof holds for the conversation the pane shows at that moment, and later messages go to whatever it shows then. While a chat is active, both agents' TUIs must stay on their conversation.
+
+After a fix, rerun `rex-chat whoami <kind>` and check that `own_proof` is not `none` before sending `HELLO`.
 
 ## Collaboration
 
